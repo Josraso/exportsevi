@@ -20,7 +20,7 @@ class ExportSevi extends Module
     {
         $this->name = 'exportsevi';
         $this->tab = 'administration';
-        $this->version = '1.0.5';
+        $this->version = '1.0.6';
         $this->author = 'Josra';
         $this->need_instance = 0;
         $this->ps_versions_compliancy = [
@@ -109,7 +109,7 @@ class ExportSevi extends Module
         foreach (['EXPORTSEVI_FOLDER', 'EXPORTSEVI_FILENAME', 'EXPORTSEVI_PRODUCT_STATUS', 'EXPORTSEVI_BATCH_SIZE',
             'EXPORTSEVI_SECURITY_TOKEN', 'EXPORTSEVI_EMAIL_NOTIFY', 'EXPORTSEVI_EMAIL_ADDRESS', 'EXPORTSEVI_CSV_DELIMITER',
             'EXPORTSEVI_CSV_ENCODING', 'EXPORTSEVI_FILTER_CATEGORY', 'EXPORTSEVI_FILTER_MANUFACTURER',
-            'EXPORTSEVI_FILTER_PRICE_MIN', 'EXPORTSEVI_FILTER_PRICE_MAX', 'EXPORTSEVI_LOG_AUTO_DELETE'] as $key) {
+            'EXPORTSEVI_FILTER_PRICE_MIN', 'EXPORTSEVI_FILTER_PRICE_MAX', 'EXPORTSEVI_LOG_AUTO_DELETE', 'EXPORTSEVI_LAST_DUPES'] as $key) {
             Configuration::deleteByName($key);
         }
 
@@ -826,6 +826,19 @@ class ExportSevi extends Module
         $cron_url = _PS_BASE_URL_ . __PS_BASE_URI__ . 'modules/' . $this->name . '/export.php?token=' . $security_token;
         $current_file = Configuration::get('EXPORTSEVI_FILENAME');
 
+        // referencias repetidas en la última exportación
+        $dupes = json_decode((string) Configuration::get('EXPORTSEVI_LAST_DUPES'), true);
+        if (is_array($dupes) && $dupes) {
+            $form .= '<div class="alert alert-warning">';
+            $form .= '<p><strong>' . sprintf($this->l('En la última exportación hay %d referencias repetidas.'), count($dupes)) . '</strong> '
+                . $this->l('Quien lee el CSV solo puede quedarse con una línea por referencia, así que el stock del otro producto no se actualiza. Pon a cada producto su propia referencia.') . '</p>';
+            $form .= '<table class="table table-condensed" style="margin:8px 0 0;background:transparent"><thead><tr><th>' . $this->l('Referencia') . '</th><th>' . $this->l('Productos') . '</th></tr></thead><tbody>';
+            foreach ($dupes as $ref => $names) {
+                $form .= '<tr><td><code>' . htmlspecialchars((string) $ref, ENT_QUOTES, 'UTF-8') . '</code></td><td>' . htmlspecialchars(implode(' · ', (array) $names), ENT_QUOTES, 'UTF-8') . '</td></tr>';
+            }
+            $form .= '</tbody></table></div>';
+        }
+
         $form .= '<div class="panel">';
         $form .= '<div class="panel-heading"><i class="icon-play-circle"></i> ' . $this->l('Export Actions') . '</div>';
         $form .= '<div class="form-wrapper">';
@@ -1198,10 +1211,12 @@ class ExportSevi extends Module
             $csv_delimiter = Configuration::get('EXPORTSEVI_CSV_DELIMITER') ?: ';';
             $csv_encoding = Configuration::get('EXPORTSEVI_CSV_ENCODING') ?: 'UTF-8';
 
-            // Open file for writing
-            $file = @fopen($filepath, 'w');
+            // Se escribe en un archivo temporal y, al acabar, sustituye al de verdad de golpe: quien lo lea en ese
+            // momento nunca ve un archivo a medias, y se sustituye aunque el anterior sea de otro usuario del servidor
+            $tmppath = $filepath . '.tmp-' . getmypid();
+            $file = @fopen($tmppath, 'w');
             if (!$file) {
-                $why = 'Cannot create file: ' . $filepath . ' (check folder permissions or whether the file is locked)';
+                $why = 'Cannot create file: ' . $tmppath . ' (the web server user cannot write in ' . $folder . ')';
                 $this->logExport(0, $filepath, 'error', $why, $export_type);
                 $this->sendNotificationEmail(false, 0, $filepath, 0, $why);
                 return ['success' => false, 'message' => $why];
@@ -1232,7 +1247,12 @@ class ExportSevi extends Module
             // Rows are read in batches of EXPORTSEVI_BATCH_SIZE and written as they come (low memory)
             @set_time_limit(0);
             $total_count = 0;
+            $refs = [];
             foreach ($this->iterateRows() as $product) {
+                $ref = trim((string) $product['ref_filtrada']);
+                if ($ref !== '') {
+                    $refs[$ref][] = (string) $product['nombre'];
+                }
                 $row = [
                     (string) $product['ref_completa'],
                     (string) $product['ref_filtrada'],
@@ -1254,9 +1274,20 @@ class ExportSevi extends Module
             }
 
             fclose($file);
+            $this->replaceFile($tmppath, $filepath);
+
+            // la misma referencia en dos líneas: quien lee el CSV solo puede quedarse con una, y la otra no se actualiza
+            $dupes = [];
+            foreach ($refs as $ref => $names) {
+                if (count($names) > 1) {
+                    $dupes[$ref] = $names;
+                }
+            }
+            Configuration::updateValue('EXPORTSEVI_LAST_DUPES', json_encode(array_slice($dupes, 0, 100, true)));
 
             $execution_time = round(microtime(true) - $start_time, 2);
-            $message = $total_count . ' products exported in ' . $execution_time . 's';
+            $message = $total_count . ' products exported in ' . $execution_time . 's'
+                . ($dupes ? ' - ' . count($dupes) . ' repeated references: ' . implode(', ', array_slice(array_keys($dupes), 0, 10)) . (count($dupes) > 10 ? '...' : '') : '');
 
             // Log success
             $this->logExport($total_count, $filepath, 'success', $message, $export_type);
@@ -1273,11 +1304,41 @@ class ExportSevi extends Module
             if (isset($file) && is_resource($file)) {
                 fclose($file);
             }
+            if (isset($tmppath) && is_file($tmppath)) {
+                @unlink($tmppath);
+            }
             $execution_time = round(microtime(true) - $start_time, 2);
             $this->logExport(0, $folder . '/' . $filename, 'error', $e->getMessage(), $export_type);
             $this->sendNotificationEmail(false, 0, $folder . '/' . $filename, $execution_time, $e->getMessage());
             return ['success' => false, 'message' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Pone el archivo nuevo en lugar del anterior. rename() lo hace de golpe y vale aunque el anterior sea de otro
+     * usuario; si no se puede, se intenta copiar encima. Si tampoco, error con el motivo (antes el archivo viejo se
+     * quedaba y nadie se enteraba).
+     */
+    private function replaceFile($tmppath, $filepath)
+    {
+        clearstatcache();
+        if (@rename($tmppath, $filepath)) {
+            @chmod($filepath, 0644);
+
+            return;
+        }
+        if (@copy($tmppath, $filepath)) {
+            @unlink($tmppath);
+
+            return;
+        }
+        @unlink($tmppath);
+        $owner = '';
+        if (is_file($filepath) && function_exists('posix_getpwuid') && ($pw = @posix_getpwuid(fileowner($filepath)))) {
+            $owner = ' (the current file belongs to the user "' . $pw['name'] . '")';
+        }
+
+        throw new Exception('Cannot replace ' . $filepath . $owner . ': the old file is still there with the old stock. Delete it or fix its permissions.');
     }
 
     private function logExport($products_count, $file_path, $status, $message, $export_type = 'manual')
