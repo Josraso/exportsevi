@@ -691,6 +691,13 @@ class ExportseviUpdater
     {
         // URL completa: en PS 8/9 una relativa o AdminController::$currentIndex da 404
         // porque la configuración se abre por ruta Symfony
+        if (version_compare(_PS_VERSION_, '9.0.0', '>=')) {
+            // En 9 la URL clásica no admite formularios (AdminNotFound): va por la ruta nueva
+            return Context::getContext()->link->getAdminLink('AdminModules', true, array(
+                'route' => 'admin_module_configure_action',
+                'module_name' => $this->module->name,
+            ));
+        }
         $adminDir = defined('_PS_ADMIN_DIR_') ? basename(_PS_ADMIN_DIR_) : '';
 
         return Tools::getShopDomainSsl(true) . __PS_BASE_URI__ . ($adminDir !== '' ? $adminDir . '/' : '')

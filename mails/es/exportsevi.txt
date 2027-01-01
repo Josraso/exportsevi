@@ -1,0 +1,5 @@
+{title_txt}
+
+{message_txt}
+
+{shop_name} - {when} - Aviso del módulo Export Sevi
