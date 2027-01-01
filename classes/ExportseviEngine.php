@@ -19,6 +19,12 @@ class ExportseviEngine
     /** Cada cuántos segundos se mira si el stock ha dejado de actualizarse */
     const ALERT_EVERY = 300;
 
+    /** Segundos de margen para las llamadas del cron que se adelantan */
+    const EARLY = 60;
+
+    /** Segundos de más antes de avisar, para no adelantarse a una llamada del cron que está a punto de entrar */
+    const ALERT_GRACE = 600;
+
     /** @var ExportSevi */
     private $module;
 
@@ -602,6 +608,10 @@ class ExportseviEngine
         if ($frequency <= 0) {
             return true;
         }
+        // Una llamada que entra hasta un minuto antes de la hora vale como la de esa hora
+        $now += self::EARLY;
+        $lastOk += self::EARLY;
+        $lastTry += self::EARLY;
         if ($frequency >= 1440) {
             $slot = strtotime(date('Y-m-d', $now) . sprintf(' %02d:00:00', (int) $hour));
             if ($slot > $now) {
@@ -1028,37 +1038,74 @@ class ExportseviEngine
         $since = (int) Configuration::get('EXPORTSEVI_ALERT_SINCE');
         $items = [];
         if ((int) Configuration::get('EXPORTSEVI_GENERAL')) {
-            $items['f0'] = ['CSV general', (int) Configuration::get('EXPORTSEVI_LAST_OK'), (int) Configuration::get('EXPORTSEVI_FREQUENCY'), $since];
+            $items['f0'] = ['CSV general', (int) Configuration::get('EXPORTSEVI_LAST_OK'), (int) Configuration::get('EXPORTSEVI_FREQUENCY'), $since, ''];
         }
         foreach ($this->feeds() as $feed) {
             if ($feed['active']) {
-                $items['f' . (int) $feed['id_feed']] = [$feed['name'], (int) $feed['last_ok'], (int) $feed['frequency'], max($since, (int) $feed['created'])];
+                $items['f' . (int) $feed['id_feed']] = [$feed['name'], (int) $feed['last_ok'], (int) $feed['frequency'], max($since, (int) $feed['created']), (string) $feed['last_error']];
             }
         }
         $before = $this->jsonConfig('EXPORTSEVI_ALERT_STATE');
         $state = [];
         $late = [];
         $back = [];
+        $names = [];
+        $backNames = [];
         foreach ($items as $key => $item) {
-            list($name, $lastOk, $frequency, $start) = $item;
-            if ($now - max($lastOk, $start) > $hours * 3600 + $frequency * 60) {
+            list($name, $lastOk, $frequency, $start, $error) = $item;
+            if ($now - max($lastOk, $start) > $hours * 3600 + $frequency * 60 + self::ALERT_GRACE) {
                 $state[$key] = 1;
                 if (!isset($before[$key])) {
-                    $late[] = $name . ': ' . ($lastOk ? 'última exportación correcta el ' . date('d/m/Y H:i', $lastOk) : 'nunca se ha exportado bien');
+                    $names[] = $name;
+                    $late[] = $name . "\n" . 'Debía generarse ' . self::frequencyText($frequency) . '. '
+                        . ($lastOk ? 'La última vez fue el ' . date('d/m/Y H:i', $lastOk) . ', hace ' . self::durationText($now - $lastOk) . '.' : 'Todavía no se ha generado nunca.')
+                        . ($error !== '' ? "\n" . 'Motivo del último fallo: ' . $error : '');
                 }
             } elseif (isset($before[$key])) {
-                $back[] = $name . ': exportado bien el ' . date('d/m/Y H:i', $lastOk);
+                $backNames[] = $name;
+                $back[] = $name . ': generado el ' . date('d/m/Y H:i', $lastOk);
             }
         }
         if ($state != $before) {
             Configuration::updateValue('EXPORTSEVI_ALERT_STATE', json_encode($state));
         }
         if ($late) {
-            $this->mail('El stock ha dejado de actualizarse', implode("\n", $late) . "\n\nRevisa la tarea programada y el historial del módulo.");
+            $this->mail('Stock sin actualizar: ' . implode(', ', $names), 'Estos archivos CSV llevan más tiempo del previsto sin generarse, así que pueden tener el stock atrasado:'
+                . "\n\n" . implode("\n\n", $late)
+                . "\n\nQué hacer:"
+                . "\n1. Comprueba que la tarea programada sigue activa y llama al módulo cada 5 minutos."
+                . "\n2. Entra en Export Sevi > Configurar y genera el archivo a mano. Si falla, verás el motivo."
+                . "\n\nRecibirás otro correo cuando se vuelva a generar.");
         }
         if ($back) {
-            $this->mail('El stock vuelve a actualizarse', implode("\n", $back));
+            $this->mail('Stock al día otra vez: ' . implode(', ', $backNames), "Estos archivos CSV se han vuelto a generar. No tienes que hacer nada.\n\n" . implode("\n", $back));
         }
+    }
+
+    private static function frequencyText($minutes)
+    {
+        if ($minutes <= 0) {
+            return 'en cada llamada de la tarea programada';
+        }
+        if ($minutes >= 1440) {
+            return 'una vez al día';
+        }
+        if ($minutes === 60) {
+            return 'cada hora';
+        }
+
+        return 'cada ' . ($minutes < 60 ? $minutes . ' minutos' : (int) ($minutes / 60) . ' horas');
+    }
+
+    private static function durationText($seconds)
+    {
+        $minutes = (int) floor($seconds / 60);
+        if ($minutes >= 2880) {
+            return (int) floor($minutes / 1440) . ' días';
+        }
+        $hours = (int) floor($minutes / 60);
+
+        return trim(($hours ? $hours . ' h ' : '') . ($minutes % 60 || !$hours ? $minutes % 60 . ' min' : ''));
     }
 
     private function mail($subject, $message)

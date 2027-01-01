@@ -2,7 +2,7 @@
 <module>
     <name>exportsevi</name>
     <displayName><![CDATA[Export Sevi]]></displayName>
-    <version><![CDATA[1.1.0]]></version>
+    <version><![CDATA[1.1.1]]></version>
     <description><![CDATA[Exporta referencias, stock y precios a CSV: un archivo general y uno por cliente, con enlace privado y estadísticas de lectura]]></description>
     <author><![CDATA[Josra]]></author>
     <tab><![CDATA[administration]]></tab>
