@@ -1,5 +1,9 @@
 # Changelog — ExportSevi
 
+## 1.1.1 — 2027-01-01
+- Si la tarea programada llama unos segundos antes de la hora, el archivo se genera igual. Antes podía saltarse esa vez y esperar a la siguiente llamada.
+- El correo de stock sin actualizar dice qué archivos son, cada cuánto debían generarse, cuánto tiempo llevan sin hacerlo, el motivo si se conoce y qué hay que hacer. Además espera 10 minutos más antes de avisar.
+
 ## 1.1.0 — 2027-01-01
 Nuevo:
 - Un archivo por cliente, con sus filtros, sus columnas, su formato y su frecuencia (de cada 5 minutos a una vez al día). Solo se llega a él con un enlace privado, que se puede cambiar o apagar y que vale para cualquier importador que lea una URL.
